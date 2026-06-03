@@ -1,0 +1,154 @@
+import tkinter as tk
+from tkinter import messagebox, filedialog
+import os
+import requests
+
+# ================== KONFIG ==================
+
+# Deine Firebase-Web-Config (angepasst für Python-REST)
+API_KEY = "AIzaSyBm9t-Gm2zkBVMuE8ysrz_vxk6lx1wCmqA"
+PROJECT_ID = "minedraft-dbae9"
+
+# HIER: URL zu deiner Game-EXE (GitHub Release, Webserver, etc.)
+GAME_DOWNLOAD_URL = "https://github.com/DEINNAME/DEINREPO/releases/latest/download/game.exe"
+
+# Standard-Installationspfad im User-Ordner
+USER_DIR = os.path.expanduser("~")
+DEFAULT_INSTALL_PATH = os.path.join(USER_DIR, "MeinSpiel", "game.exe")
+
+# ============================================
+
+
+def firebase_login(email: str, password: str) -> dict:
+    """
+    Login bei Firebase mit E-Mail + Passwort.
+    Gibt JSON mit idToken, localId usw. zurück.
+    """
+    url = f"https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key={API_KEY}"
+    data = {
+        "email": email,
+        "password": password,
+        "returnSecureToken": True
+    }
+    r = requests.post(url, json=data)
+    if r.status_code != 200:
+        try:
+            err = r.json()
+            msg = err.get("error", {}).get("message", "Unbekannter Fehler")
+        except Exception:
+            msg = "Login fehlgeschlagen."
+        raise ValueError(f"Login fehlgeschlagen: {msg}")
+    return r.json()
+
+
+def check_license(id_token: str, user_id: str) -> bool:
+    """
+    Prüft in Firestore, ob der User das Produkt gekauft hat.
+    Erwartet Dokument: users/{uid} mit Feld hasPurchased (boolean).
+    """
+    url = f"https://firestore.googleapis.com/v1/projects/{PROJECT_ID}/databases/(default)/documents/users/{user_id}"
+    headers = {"Authorization": f"Bearer {id_token}"}
+    r = requests.get(url, headers=headers)
+    if r.status_code != 200:
+        return False
+    doc = r.json()
+    fields = doc.get("fields", {})
+    return fields.get("hasPurchased", {}).get("booleanValue", False)
+
+
+def download_game(path: str):
+    """
+    Lädt die EXE von GAME_DOWNLOAD_URL herunter und speichert sie nach path.
+    """
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    r = requests.get(GAME_DOWNLOAD_URL, stream=True)
+    if r.status_code != 200:
+        raise ValueError(f"Download fehlgeschlagen (Status {r.status_code})")
+
+    total = r.headers.get("Content-Length")
+    total = int(total) if total is not None else None
+
+    with open(path, "wb") as f:
+        downloaded = 0
+        for chunk in r.iter_content(8192):
+            if not chunk:
+                continue
+            f.write(chunk)
+            downloaded += len(chunk)
+    # Kein Fortschrittsbalken hier – bewusst simpel gehalten
+
+
+# ================== GUI ==================
+
+root = tk.Tk()
+root.title("Game Installer – Firebase Login")
+
+email_var = tk.StringVar()
+pass_var = tk.StringVar()
+path_var = tk.StringVar(value=DEFAULT_INSTALL_PATH)
+
+
+def choose_path():
+    p = filedialog.asksaveasfilename(
+        defaultextension=".exe",
+        initialfile="game.exe",
+        filetypes=[("EXE", "*.exe"), ("Alle Dateien", "*.*")]
+    )
+    if p:
+        path_var.set(p)
+
+
+def install():
+    email = email_var.get().strip()
+    password = pass_var.get().strip()
+    path = path_var.get().strip()
+
+    if not email or not password:
+        messagebox.showerror("Fehler", "Bitte E-Mail und Passwort eingeben.")
+        return
+
+    if not path:
+        messagebox.showerror("Fehler", "Bitte einen Installationspfad wählen.")
+        return
+
+    try:
+        # 1. Login
+        auth = firebase_login(email, password)
+        id_token = auth["idToken"]
+        user_id = auth["localId"]
+
+        # 2. Lizenz prüfen
+        if not check_license(id_token, user_id):
+            messagebox.showerror(
+                "Keine Lizenz",
+                "Dieser Account hat das Produkt nicht gekauft.\n"
+                "Bitte mit einem gekauften Account einloggen."
+            )
+            return
+
+        # 3. Download
+        download_game(path)
+
+        messagebox.showinfo(
+            "Fertig",
+            f"Spiel wurde erfolgreich installiert nach:\n{path}"
+        )
+
+    except Exception as e:
+        messagebox.showerror("Fehler", str(e))
+
+
+# Layout
+tk.Label(root, text="E-Mail:").grid(row=0, column=0, sticky="e", padx=5, pady=5)
+tk.Entry(root, textvariable=email_var, width=35).grid(row=0, column=1, padx=5, pady=5)
+
+tk.Label(root, text="Passwort:").grid(row=1, column=0, sticky="e", padx=5, pady=5)
+tk.Entry(root, textvariable=pass_var, show="*", width=35).grid(row=1, column=1, padx=5, pady=5)
+
+tk.Label(root, text="Installationspfad:").grid(row=2, column=0, sticky="e", padx=5, pady=5)
+tk.Entry(root, textvariable=path_var, width=35).grid(row=2, column=1, padx=5, pady=5)
+tk.Button(root, text="Other…", command=choose_path).grid(row=2, column=2, padx=5, pady=5)
+
+tk.Button(root, text="Installieren", command=install).grid(row=3, column=0, columnspan=3, pady=15)
+
+root.mainloop()
